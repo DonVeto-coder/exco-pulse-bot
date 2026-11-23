@@ -3,7 +3,7 @@ by regenerating the data-critical sections inside the real template.
 Usage: python build_html.py <tracker.xlsm> [YYYY-MM-DD]  ->  writes fresh.html
 """
 import re, datetime, sys, os
-from gen_data import build
+from gen_data import build, ROLE_LABEL
 from spark import spark_svg, company_strip_svg
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,6 +60,62 @@ def owner_bars(owners):
             '</td></tr></table></td></tr>')
     return ('<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" '
             'style="width:100%;border-collapse:separate;border-spacing:0 5px;">' + ''.join(rows) + '</table>')
+
+def owner_load_svg(owners):
+    """Horizontal per-owner load bars: red = overdue, teal = open-but-not-overdue.
+    owners: list of {dept, who, open, overdue} already sorted. All values live."""
+    W = 680
+    row_h, gap, pad_t = 30, 8, 6
+    n = len(owners)
+    H = pad_t + n*row_h + (n-1)*gap + 4
+    lab_x, bar_x, bar_w = 6, 208, 236
+    val_x = bar_x + bar_w + 12
+    maxv = max([o["open"] for o in owners] + [1])
+    parts = [f'<rect x="0" y="0" width="{W}" height="{H}" fill="#FFFFFF"/>']
+    for i, o in enumerate(owners):
+        y = pad_t + i*(row_h+gap); cy = y + row_h/2
+        op, ov = o["open"], o["overdue"]
+        total_w = op/maxv*bar_w
+        red_w   = ov/maxv*bar_w
+        teal_w  = max(total_w - red_w, 0)
+        parts.append(
+            f'<text x="{lab_x}" y="{cy+4:.1f}" font-family="Segoe UI,Arial,sans-serif" '
+            f'font-size="13" font-weight="700" fill="#1B2641">{o["dept"]} '
+            f'<tspan font-size="11" font-weight="400" fill="#6B7280">({o["who"]})</tspan></text>')
+        parts.append(f'<rect x="{bar_x}" y="{y+6:.1f}" width="{bar_w}" height="{row_h-12}" rx="4" fill="#EEF1F5"/>')
+        if teal_w > 0:
+            parts.append(f'<rect x="{bar_x}" y="{y+6:.1f}" width="{teal_w:.1f}" height="{row_h-12}" rx="4" fill="#00B2AD"/>')
+        if red_w > 0:
+            parts.append(f'<rect x="{bar_x+teal_w:.1f}" y="{y+6:.1f}" width="{red_w:.1f}" height="{row_h-12}" rx="4" fill="#E03A3A"/>')
+        parts.append(
+            f'<text x="{val_x}" y="{cy+4:.1f}" font-family="Segoe UI,Arial,sans-serif" '
+            f'font-size="11" fill="#525252">{op} open &#183; '
+            f'<tspan fill="#E03A3A" font-weight="700">{ov} overdue</tspan></text>')
+    return (f'<svg viewBox="0 0 {W} {H}" width="100%" xmlns="http://www.w3.org/2000/svg" '
+            f'style="display:block;width:100%;height:auto;">' + "".join(parts) + '</svg>')
+
+
+def perf_panel_from(d):
+    """Live owner-load panel data for all nine Exco roles, from the gen_data dict.
+    Only sound measures are used. 'New this week' and 'Carried over' are NOT
+    computed: the Date Raised column is blank on ~40% of rows and the Times
+    Carried Over column holds no usable counts, so either figure would be
+    fabricated. Open / overdue / total are real."""
+    open_by  = d["owner_open"]; total_by = d["owner_total"]
+    over_by  = {o["role"]: o["overdue"] for o in d["owners_overdue"]}
+    owners = []
+    for role in ROLE_LABEL:
+        dept, who = ROLE_LABEL[role]
+        owners.append({"role": role, "dept": dept, "who": who,
+                       "open": open_by.get(role, 0),
+                       "overdue": over_by.get(role, 0),
+                       "total": total_by.get(role, 0)})
+    owners.sort(key=lambda o: (-o["overdue"], -o["open"]))
+    return {"owners": owners,
+            "open":    sum(o["open"] for o in owners),
+            "overdue": sum(o["overdue"] for o in owners),
+            "n": len(owners)}
+
 
 def fmt_range(mon):
     sun = mon + datetime.timedelta(days=6)
@@ -123,6 +179,55 @@ def build_html(xlsm_path, report_date):
         except StopIteration: return m.group(0)
         return f'{t} total &middot; <strong{m.group(1)}>{o} overdue</strong>'
     h = re.sub(r'\d+ total &middot; <strong([^>]*)>\d+ overdue</strong>', _to, h)
+
+    # ---- BOTTOM PANEL: wire the "Past performance" block to live data ----
+    # Previously this panel was a frozen matplotlib PNG plus a hard-coded text
+    # line ("Committed 10 -> 143 ... Overdue 207"), unconnected to the workbook.
+    # It is now driven by real per-owner open/overdue figures. "New this week"
+    # and "Carried over" are dropped because their source columns are unusable.
+    pp = perf_panel_from(d)
+    asat = report_date.strftime('%d %b %Y')
+
+    # 1) Panel title: there is no weekly history, so stop calling it week-on-week.
+    h = h.replace("Past performance &middot; week on week",
+                  "Owner load &middot; open &amp; overdue")
+
+    # 2) Subtitle + colour legend -> two honest classes (open on track / overdue).
+    sstart = h.find("Owner load (snapshot)")
+    if sstart != -1:
+        div_start = h.rfind("<div", 0, sstart)
+        leg_end = h.find("</table>", sstart) + len("</table>")
+        new_block = (
+            '<div style="font-size:9px;font-weight:700;letter-spacing:1px;color:#525252;'
+            'text-transform:uppercase;padding-bottom:8px;">Owner load &middot; open vs overdue '
+            f'&middot; as at {asat}</div>'
+            '<table role="presentation" cellspacing="0" cellpadding="0" border="0" '
+            'style="border-collapse:collapse;"><tr>'
+            '<td width="11" height="11" bgcolor="#00B2AD" style="background:#00B2AD;width:11px;'
+            'height:11px;border-radius:2px;font-size:1px;line-height:11px;">&nbsp;</td>'
+            '<td style="padding:0 14px 0 6px;font-size:9px;color:#525252;text-transform:uppercase;'
+            'letter-spacing:.2px;vertical-align:middle;">Open (on track)</td>'
+            '<td width="11" height="11" bgcolor="#E03A3A" style="background:#E03A3A;width:11px;'
+            'height:11px;border-radius:2px;font-size:1px;line-height:11px;">&nbsp;</td>'
+            '<td style="padding:0 0px 0 6px;font-size:9px;color:#525252;text-transform:uppercase;'
+            'letter-spacing:.2px;vertical-align:middle;">Overdue</td>'
+            '</tr></table>')
+        h = h[:div_start] + new_block + h[leg_end:]
+
+    # 3) Header text line -> real totals.
+    h = re.sub(
+        r'Committed <strong.*?\(all time\)</span>',
+        (f'Open <strong style="color:#1B2641;">{pp["open"]}</strong>&nbsp;&middot;&nbsp; '
+         f'Overdue <strong style="color:#E03A3A;">{pp["overdue"]}</strong>&nbsp;'
+         f'<span style="color:#888780;font-size:11px;">across {pp["n"]} owners</span>'),
+        h, count=1, flags=re.S)
+
+    # 4) Replace the frozen chart PNG with the computed SVG (first <img> after the legend).
+    after = h.find("Overdue</td></tr></table>")
+    imstart = h.find("<img", after) if after != -1 else -1
+    if imstart != -1:
+        imend = h.find(">", imstart) + 1
+        h = h[:imstart] + owner_load_svg(pp["owners"]) + h[imend:]
 
     return h, d
 
