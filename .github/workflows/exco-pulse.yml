@@ -2,7 +2,14 @@ name: OEB Exco Pulse
 
 on:
   schedule:
-   - cron: "30 5 * * 4"
+    # Render WEDNESDAY, not Thursday. GitHub's free scheduler fires scheduled jobs
+    # hours late (lately 8-10h after the cron time, and drifting later each week),
+    # so a Thursday-morning render cannot be trusted to finish before the email.
+    # The Power Automate flow sends the email Thursday ~06:00 UTC (08:00 SAST, as
+    # Tim wants). Rendering Wednesday 04:30 UTC means that even with a large delay
+    # the fresh pulse.png is sitting on SharePoint well before the Thursday send,
+    # so the email is never a week behind the render again.
+    - cron: "30 4 * * 3"
   workflow_dispatch: {}
 
 jobs:
